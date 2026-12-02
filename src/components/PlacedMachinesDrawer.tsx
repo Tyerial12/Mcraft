@@ -18,18 +18,25 @@ import {
   Sparkles,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
+  ALCHEMICAL_RECIPES,
   AUGMENT_SPECS,
+  AUTO_COOKER_RECIPES,
   CRAFT_RECIPES,
+  ENRICHMENT_RECIPES,
   FIREWOOD_SPLITTER_RECIPES,
   FTB_QUESTS,
   isMachinePlacedByPlayer,
   ITEMS,
   MACHINE_SPECS,
+  RUNIC_RECIPES,
   SAG_MILL_RECIPES,
   SMELT_RECIPES,
+  SOUL_RECIPES,
 } from '../data/catalog';
+import { ALL_AUTOCRAFT_RECIPES } from '../data/autocraftRecipes';
 import {
   getMachineAugmentMultipliers,
   getMachineEffectiveFeStats,
@@ -73,7 +80,7 @@ interface PlacedMachinesDrawerProps {
   onOpenCraftingTerminal: () => void;
 }
 
-type MachineCategoryFilter = 'all' | 'power' | 'processing' | 'ae2' | 'attention';
+type MachineCategoryFilter = 'all' | 'rpg' | 'power' | 'processing' | 'ae2' | 'attention';
 type OwnershipScope = 'mine' | 'all_world';
 
 const ALL_AUGMENT_IDS: AugmentId[] = [
@@ -83,8 +90,25 @@ const ALL_AUGMENT_IDS: AugmentId[] = [
   'aug_me_bus',
 ];
 
-function getMachineCategory(kind: PlacedMachine['kind']): 'power' | 'processing' | 'ae2' {
+function getMachineCategory(
+  kind: PlacedMachine['kind']
+): 'rpg' | 'power' | 'processing' | 'ae2' {
   const norm = normalizeMachineKind(kind);
+  if (
+    norm === 'mana_condenser' ||
+    norm === 'runic_infuser' ||
+    norm === 'tinkers_forge' ||
+    norm === 'alchemical_brewer' ||
+    norm === 'soul_extractor' ||
+    norm === 'botany_pot' ||
+    norm === 'auto_cooker' ||
+    norm === 'enrichment_chamber' ||
+    norm === 'waystone' ||
+    norm === 'nether_portal' ||
+    norm === 'twilight_portal'
+  ) {
+    return 'rpg';
+  }
   if (
     norm === 'firewood_boiler' ||
     norm === 'coal_generator' ||
@@ -137,6 +161,7 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
   const [ownershipScope, setOwnershipScope] = useState<OwnershipScope>('mine');
   const [categoryFilter, setCategoryFilter] = useState<MachineCategoryFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [confirmDismantleId, setConfirmDismantleId] = useState<string | null>(null);
 
   const isCreative = world.mode === 'peaceful';
   const claimedSet = useMemo(
@@ -182,7 +207,7 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
     const base = ownershipScope === 'mine' ? myMachines : world.machines;
     return base.filter((m) => {
       const norm = normalizeMachineKind(m.kind);
-      const spec = MACHINE_SPECS[norm];
+      const spec = MACHINE_SPECS[norm] || MACHINE_SPECS.coal_generator;
       const isPowered = Boolean(grid.machinePowered[m.id]);
       const hopperItems = Object.values(m.outputBuffer || {}).reduce(
         (a, b) => a + (b || 0),
@@ -193,6 +218,7 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
         m.coalFuelSeconds <= 0 &&
         m.coalBuffer <= 0;
 
+      if (categoryFilter === 'rpg' && getMachineCategory(m.kind) !== 'rpg') return false;
       if (categoryFilter === 'power' && getMachineCategory(m.kind) !== 'power') return false;
       if (categoryFilter === 'processing' && getMachineCategory(m.kind) !== 'processing')
         return false;
@@ -202,11 +228,18 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
       }
 
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery
+          .trim()
+          .toLowerCase()
+          .replace(/molecule/g, 'molecular')
+          .replace(/virtex|vertex/g, 'virex');
         const coordStr = `${m.x},${m.y},${m.z}`;
+        const kindSpaced = norm.toLowerCase().replace(/_/g, ' ');
         if (
           !spec.name.toLowerCase().includes(q) &&
           !spec.modSuite.toLowerCase().includes(q) &&
+          !norm.toLowerCase().includes(q) &&
+          !kindSpaced.includes(q) &&
           !(m.ownerName || '').toLowerCase().includes(q) &&
           !coordStr.includes(q)
         ) {
@@ -246,12 +279,12 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
             onChangeSection?.('quests');
             onToggleOpen?.();
           }}
-          title="Open FTB Quest Book & Progression Guide (Hotkey: Q)"
+          title="Open Frontier Quest Book & Progression Guide (Hotkey: Q)"
           className="hud-glass rounded-xl px-3 py-1.5 flex items-center gap-2 text-xs font-medium text-[#cbd5e1] hover:text-white hover:border-[#f59e0b]/60 transition-colors cursor-pointer"
         >
           <Award className="w-3.5 h-3.5 text-[#f59e0b]" />
           <span>
-            FTB Quests ({unclaimableOrReadyQuests.completedTotal}/{FTB_QUESTS.length})
+            Frontier Quests ({unclaimableOrReadyQuests.completedTotal}/{FTB_QUESTS.length})
           </span>
           {unclaimableOrReadyQuests.claimable > 0 && (
             <span className="font-mono text-[10px] font-bold text-[#10b981]">
@@ -275,7 +308,7 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
       : false;
     const canControlMachine = isOwner || hasTrustedToggle;
     const normKind = normalizeMachineKind(machine.kind);
-    const spec = MACHINE_SPECS[normKind];
+    const spec = MACHINE_SPECS[normKind] || MACHINE_SPECS.coal_generator;
     const isPowered = Boolean(grid.machinePowered[machine.id]);
     const augStats = getMachineAugmentMultipliers(machine.augments);
     const feStats = getMachineEffectiveFeStats(machine, dayNight.solarEfficiency);
@@ -341,14 +374,14 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
                     : 'text-[#f87171]'
               }`}
             >
-              {!machine.enabled ? 'PAUSED' : isPowered ? 'ONLINE' : 'NO FE'}
+              {!machine.enabled ? 'PAUSED' : isPowered ? 'ONLINE' : 'NO GF'}
             </span>
             <span className="text-[#f59e0b]">
               {feStats.genFe > 0
-                ? `+${feStats.genFe} FE/t`
+                ? `+${feStats.genFe} GF/t`
                 : feStats.demandFe > 0
-                  ? `-${feStats.demandFe} FE/t`
-                  : '0 FE/t'}
+                  ? `-${feStats.demandFe} GF/t`
+                  : '0 GF/t'}
             </span>
           </div>
         </div>
@@ -393,9 +426,14 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
         {/* Owner or Trusted Friend (with Toggle Machines permission) Interactive Controls */}
         {canControlMachine ? (
           <>
-            {/* Recipe Selector for Processing / Crafting Machines */}
+            {/* Recipe Selector for Processing, Crafting & RPG Machines */}
             {(normKind === 'firewood_splitter' ||
               normKind === 'sag_mill' ||
+              normKind === 'enrichment_chamber' ||
+              normKind === 'alchemical_brewer' ||
+              normKind === 'auto_cooker' ||
+              normKind === 'runic_infuser' ||
+              normKind === 'soul_extractor' ||
               normKind === 'alloy_smelter' ||
               normKind === 'electric_smelter' ||
               normKind === 'molecular_assembler' ||
@@ -413,8 +451,13 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
                       progress: 0,
                     })
                   }
-                  className="w-full rounded-lg border border-white/12 bg-[#0b0f17] px-2.5 py-1.5 text-[11px] text-white focus:outline-none focus:border-[#22d3ee]"
+                  className="w-full min-h-[38px] rounded-lg border border-white/12 bg-[#0b0f17] px-2.5 py-1.5 text-[11px] text-white focus:outline-none focus:border-[#22d3ee]"
                 >
+                  {(normKind === 'sag_mill' ||
+                    normKind === 'enrichment_chamber' ||
+                    normKind === 'auto_cooker') && (
+                    <option value="">Auto-Scan Any Available</option>
+                  )}
                   {normKind === 'firewood_splitter' &&
                     FIREWOOD_SPLITTER_RECIPES.map((r) => (
                       <option key={r.id} value={r.id}>
@@ -427,18 +470,52 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
                         {r.name} (→ {r.outputQty + augStats.yieldBonus}×)
                       </option>
                     ))}
+                  {normKind === 'enrichment_chamber' &&
+                    ENRICHMENT_RECIPES.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} (→ {r.outputQty + augStats.yieldBonus}×)
+                      </option>
+                    ))}
+                  {normKind === 'alchemical_brewer' &&
+                    ALCHEMICAL_RECIPES.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  {normKind === 'auto_cooker' &&
+                    AUTO_COOKER_RECIPES.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} (→ {r.outputQty + augStats.yieldBonus}×)
+                      </option>
+                    ))}
+                  {normKind === 'runic_infuser' &&
+                    RUNIC_RECIPES.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  {normKind === 'soul_extractor' &&
+                    SOUL_RECIPES.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
                   {(normKind === 'alloy_smelter' || normKind === 'electric_smelter') &&
                     SMELT_RECIPES.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.name}
                       </option>
                     ))}
-                  {(normKind === 'molecular_assembler' || normKind === 'auto_crafter') &&
-                    CRAFT_RECIPES.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                      </option>
-                    ))}
+                  {(normKind === 'molecular_assembler' || normKind === 'auto_crafter') && (
+                    <>
+                      <option value="">AE2 Autocraft Queue Mode (Auto)</option>
+                      {ALL_AUTOCRAFT_RECIPES.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {ITEMS[r.outputId]?.name || r.name}
+                        </option>
+                      ))}
+                    </>
+                  )}
                 </select>
               </div>
             )}
@@ -477,7 +554,7 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
                     onClick={() => onFeedFuel(machine.id, 'blazegold_ingot', 1)}
                     className="rounded-lg border border-[#ea580c]/50 bg-[#ea580c]/15 hover:bg-[#ea580c]/25 disabled:opacity-35 px-2 py-1 text-[11px] font-semibold text-[#fdba74] cursor-pointer"
                   >
-                    +1 Blazegold ({getCombinedFuelOrAugmentCount('blazegold_ingot')})
+                    +1 Pyrosteel ({getCombinedFuelOrAugmentCount('blazegold_ingot')})
                   </button>
                 )}
               </div>
@@ -564,28 +641,28 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
               </div>
             )}
 
-            {/* Action Footer: Power Toggle, Open Console, Teleport, Dismantle */}
+            {/* Action Footer: Power Toggle, Open Console, Teleport, Owner-Only 2-Step Dismantle */}
             <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-white/8">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => onUpdateMachine({ ...machine, enabled: !machine.enabled })}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                  className={`min-h-[38px] sm:min-h-[32px] rounded-lg px-2.5 py-1.5 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
                     machine.enabled
                       ? 'bg-[#10b981]/18 text-[#34d399] border border-[#10b981]/40'
                       : 'bg-white/6 text-[#94a3b8] border border-white/12'
                   }`}
                 >
-                  <Power className="w-3 h-3" />
+                  <Power className="w-3.5 h-3.5" />
                   {machine.enabled ? 'Enabled' : 'Paused'}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => onOpenMachineConsole(machine.id)}
-                  className="rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 px-2.5 py-1 text-[11px] text-[#e2e8f0] inline-flex items-center gap-1 cursor-pointer"
+                  className="min-h-[38px] sm:min-h-[32px] rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 px-2.5 py-1.5 text-[11px] text-[#e2e8f0] inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <ExternalLink className="w-3 h-3 text-[#22d3ee]" />
+                  <ExternalLink className="w-3.5 h-3.5 text-[#22d3ee]" />
                   Console
                 </button>
               </div>
@@ -595,21 +672,53 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
                   type="button"
                   onClick={() => onTeleportToMachine(machine)}
                   title="Teleport Beside This Machine"
-                  className="rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 px-2 py-1 text-[11px] text-[#38bdf8] inline-flex items-center gap-1 cursor-pointer"
+                  className="min-h-[38px] sm:min-h-[32px] rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 px-2.5 py-1.5 text-[11px] text-[#38bdf8] inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <Navigation className="w-3 h-3" />
+                  <Navigation className="w-3.5 h-3.5" />
                   TP
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => onDismantleMachine(machine.id)}
-                  title="Remote Wrench Dismantle (Returns Machine & Augments to Backpack)"
-                  className="rounded-lg border border-[#ef4444]/35 bg-[#ef4444]/10 hover:bg-[#ef4444]/22 px-2 py-1 text-[11px] text-[#fca5a5] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Wrench
-                </button>
+                {isOwner ? (
+                  confirmDismantleId === machine.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDismantleId(null);
+                          onDismantleMachine(machine.id);
+                        }}
+                        className="min-h-[38px] sm:min-h-[32px] rounded-lg bg-[#ef4444] hover:bg-[#dc2626] px-2.5 py-1.5 text-[11px] font-bold text-white cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDismantleId(null)}
+                        className="min-h-[38px] sm:min-h-[32px] rounded-lg border border-white/15 bg-white/5 px-2 py-1.5 text-[11px] text-[#cbd5e1] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDismantleId(machine.id)}
+                      title="Owner-Only Safe Dismantle (Requires 2-Step Confirmation)"
+                      className="min-h-[38px] sm:min-h-[32px] rounded-lg border border-[#ef4444]/35 bg-[#ef4444]/10 hover:bg-[#ef4444]/22 px-2.5 py-1.5 text-[11px] text-[#fca5a5] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Wrench
+                    </button>
+                  )
+                ) : (
+                  <span
+                    title="Only the original placer can dismantle this machine"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono text-[#94a3b8]"
+                  >
+                    <Lock className="w-3 h-3 text-[#f59e0b]" />
+                    Placer Locked
+                  </span>
+                )}
               </div>
             </div>
           </>
@@ -638,7 +747,7 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
     <div className="space-y-3">
       <div className="rounded-xl border border-[#f59e0b]/35 bg-[#131926] p-3 space-y-1 text-xs">
         <div className="font-display font-bold text-[#fbbf24] flex items-center justify-between">
-          <span>FTB DireCraft Survival &amp; Tech Progression</span>
+          <span>Orenvale Survival &amp; Foundry Progression</span>
           <span className="font-mono text-[11px] text-[#10b981]">
             {unclaimableOrReadyQuests.completedTotal}/{FTB_QUESTS.length} Completed
           </span>
@@ -803,9 +912,10 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
           {(
             [
               ['all', 'All'],
+              ['rpg', 'RPG & Magic'],
               ['power', 'Power & Firewood'],
               ['processing', 'Ore & Smelt'],
-              ['ae2', 'AE2 & Auto'],
+              ['ae2', 'Vault & Auto'],
               ['attention', 'Alerts'],
             ] as [MachineCategoryFilter, string][]
           ).map(([cat, label]) => (
@@ -813,7 +923,7 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
               key={cat}
               type="button"
               onClick={() => setCategoryFilter(cat)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 categoryFilter === cat
                   ? 'bg-[#22d3ee]/20 text-[#22d3ee]'
                   : 'bg-white/5 text-[#94a3b8] hover:text-white'
@@ -824,18 +934,27 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
           ))}
         </div>
 
-        {world.machines.length > 3 && (
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[#64748b] absolute left-2.5 top-2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter machines by name, mod, or (x,y,z)..."
-              className="w-full rounded-lg border border-white/12 bg-[#0b0f17] pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#22d3ee]"
-            />
-          </div>
-        )}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-[#64748b] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search placed machines by name, mod, or (x,y,z)..."
+            aria-label="Search placed machines"
+            className="w-full rounded-lg border border-white/12 bg-[#0b0f17] pl-8 pr-7 py-1.5 text-xs text-white focus:outline-none focus:border-[#22d3ee]"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              title="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#94a3b8] hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Placed Machine List or Survival Gathering Empty State */}
@@ -866,7 +985,7 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
                 className="rounded-lg border border-[#f59e0b]/50 bg-[#f59e0b]/12 hover:bg-[#f59e0b]/22 px-3 py-1.5 text-xs font-semibold text-[#fbbf24] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Award className="w-3.5 h-3.5" />
-                View FTB Quests
+                View Frontier Quests
               </button>
             )}
           </div>
@@ -929,10 +1048,10 @@ export const PlacedMachinesDrawer: React.FC<PlacedMachinesDrawerProps> = ({
             <Award className="w-3.5 h-3.5" />
             <span>
               Quests ({unclaimableOrReadyQuests.completedTotal}/{FTB_QUESTS.length})
+              {unclaimableOrReadyQuests.claimable > 0
+                ? ` · +${unclaimableOrReadyQuests.claimable}`
+                : ''}
             </span>
-            {unclaimableOrReadyQuests.claimable > 0 && (
-              <span className="w-2 h-2 rounded-full bg-[#10b981]" />
-            )}
           </button>
         </div>
 

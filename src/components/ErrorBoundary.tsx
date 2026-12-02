@@ -16,7 +16,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   componentDidCatch(error: Error) {
-    console.error('VeinForge ErrorBoundary caught:', error);
+    console.error('Orenvale ErrorBoundary caught:', error);
   }
 
   render() {
@@ -41,7 +41,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             Expedition Interrupted
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-[#9ba7b8]">
-            VeinForge: Voxel Frontier encountered an unexpected runtime error. Your local save slots remain intact.
+            Orenvale: Foundry Realms encountered an unexpected runtime error. Your local save slots remain intact.
           </p>
           <pre className="mt-4 max-h-36 overflow-auto rounded border border-white/10 bg-[#0e131a] p-3 font-mono text-xs text-[#e2e8f0] whitespace-pre-wrap">
             {friendlyDetail}

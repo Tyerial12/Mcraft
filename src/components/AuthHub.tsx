@@ -1,11 +1,14 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Cpu,
+  Download,
   Flame,
   Globe,
+  HardDrive,
   Layers,
   Link2,
+  Lock,
   LogIn,
   LogOut,
   Palette,
@@ -16,23 +19,28 @@ import {
   RefreshCw,
   Sparkles,
   Sprout,
+  Swords,
   Trash2,
   Trees,
+  Upload,
   User,
   Users,
   Wrench,
 } from 'lucide-react';
-import { getPickaxeMeta, PLAYER_CLASSES } from '../data/catalog';
+import { normalizeToFtbJobId, PLAYER_CLASSES } from '../data/catalog';
+import { FTB_MODPACK_PROFILES, getFtbModpackProfile } from '../data/ftbModpacksData';
 import { fetchLivePublicWorlds } from '../services/multiplayerClient';
 import { FullscreenToggleButton } from './FullscreenToggleButton';
 import { PWAInstallButton } from './PWAInstallButton';
 import type {
   CharacterAppearance,
   CharacterProfile,
+  FtbModpackId,
   LiveWorldSummary,
   PlayerClassId,
   WorldAccessMode,
   WorldData,
+  WorldMapType,
   WorldMode,
 } from '../types/game';
 
@@ -44,6 +52,7 @@ interface AuthHubProps {
   character: CharacterProfile | null;
   myWorlds: WorldData[];
   worldsLoading: boolean;
+  cloudQuotaPaused?: boolean;
   initialInviteCode?: string;
   onSignInGoogle: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -53,11 +62,19 @@ interface AuthHubProps {
     seed: number;
     mode: WorldMode;
     accessMode: WorldAccessMode;
+    mapType: WorldMapType;
+    modpackId: FtbModpackId;
+    playerClass: PlayerClassId;
+    secondaryClass: PlayerClassId | null;
   }) => Promise<WorldData | null>;
   onDeleteWorld: (worldId: string) => Promise<void>;
   onUpdateWorldAccess: (world: WorldData, mode: WorldMode, accessMode: WorldAccessMode) => Promise<void>;
   onLaunchWorld: (world: WorldData, hostMultiplayer: boolean) => void;
   onJoinByCode: (inviteCode: string) => void;
+  onExportLocalBackup?: () => void;
+  onImportLocalBackup?: (file: File) => Promise<void>;
+  onRetryCloudSync?: () => Promise<void>;
+  onReturnTo3DLobby?: () => void;
 }
 
 const SKIN_PRESETS = ['#f4cbb2', '#e0ac8b', '#c68863', '#8d583a', '#593622', '#fcd9b6'];
@@ -76,6 +93,7 @@ export const AuthHub: React.FC<AuthHubProps> = ({
   character,
   myWorlds,
   worldsLoading,
+  cloudQuotaPaused = false,
   initialInviteCode = '',
   onSignInGoogle,
   onSignOut,
@@ -85,14 +103,22 @@ export const AuthHub: React.FC<AuthHubProps> = ({
   onUpdateWorldAccess,
   onLaunchWorld,
   onJoinByCode,
+  onExportLocalBackup,
+  onImportLocalBackup,
+  onRetryCloudSync,
+  onReturnTo3DLobby,
 }) => {
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [retryingSync, setRetryingSync] = useState(false);
   const [activeTab, setActiveTab] = useState<HubTab>(() =>
     initialInviteCode ? 'multiplayer' : 'factories'
   );
-  const [newWorldName, setNewWorldName] = useState('VeinForge Frontier Prime');
+  const [newWorldName, setNewWorldName] = useState('FTB Ultimate Frontier');
   const [newWorldSeed, setNewWorldSeed] = useState(() => Math.floor(Math.random() * 89999) + 10000);
   const [newWorldMode, setNewWorldMode] = useState<WorldMode>('survival');
   const [newWorldAccess, setNewWorldAccess] = useState<WorldAccessMode>('friends');
+  const [newWorldMapType, setNewWorldMapType] = useState<WorldMapType>('standard');
+  const [newWorldModpack, setNewWorldModpack] = useState<FtbModpackId>('ftb_ultimate');
   const [creatingWorld, setCreatingWorld] = useState(false);
 
   const [inviteCodeInput, setInviteCodeInput] = useState(initialInviteCode);
@@ -100,14 +126,22 @@ export const AuthHub: React.FC<AuthHubProps> = ({
   const [loadingLiveWorlds, setLoadingLiveWorlds] = useState(false);
 
   const [charNameInput, setCharNameInput] = useState(character?.characterName || '');
-  const [selectedClass, setSelectedClass] = useState<PlayerClassId>(
-    character?.playerClass || 'engineer'
+  const [selectedClass, setSelectedClass] = useState<PlayerClassId>(() =>
+    normalizeToFtbJobId(character?.playerClass || 'crafter')
   );
+  const [selectedSecondaryClass, setSelectedSecondaryClass] = useState<PlayerClassId | null>(() => {
+    const main = normalizeToFtbJobId(character?.playerClass || 'crafter');
+    const sec = character?.secondaryClass ? normalizeToFtbJobId(character.secondaryClass) : null;
+    if (sec && sec !== main) return sec;
+    return main === 'miner' ? 'crafter' : 'miner';
+  });
   const [appearanceInput, setAppearanceInput] = useState<CharacterAppearance | null>(
     character?.appearance || null
   );
   const [savingRig, setSavingRig] = useState(false);
   const [rigSavedNotice, setRigSavedNotice] = useState(false);
+
+  const isCharacterClassLocked = false;
 
   useEffect(() => {
     if (initialInviteCode) {
@@ -118,11 +152,22 @@ export const AuthHub: React.FC<AuthHubProps> = ({
 
   useEffect(() => {
     if (character) {
+      const main = normalizeToFtbJobId(character.playerClass || 'crafter');
+      const sec = character.secondaryClass ? normalizeToFtbJobId(character.secondaryClass) : null;
       setCharNameInput(character.characterName);
-      setSelectedClass(character.playerClass || 'engineer');
+      setSelectedClass(main);
+      setSelectedSecondaryClass(
+        sec && sec !== main
+          ? sec
+          : character.secondaryClass === null
+          ? null
+          : main === 'miner'
+          ? 'crafter'
+          : 'miner'
+      );
       setAppearanceInput({ ...character.appearance });
     }
-  }, [character?.uid, character?.playerClass]);
+  }, [character?.uid, character?.playerClass, character?.secondaryClass]);
 
   const refreshLiveWorlds = useCallback(async () => {
     setLoadingLiveWorlds(true);
@@ -143,16 +188,36 @@ export const AuthHub: React.FC<AuthHubProps> = ({
     return () => window.clearInterval(timer);
   }, [isSignedIn, refreshLiveWorlds]);
 
-  const handleSaveCharEdit = async (e?: React.FormEvent, overrideClass?: PlayerClassId) => {
+  const handleSaveCharEdit = async (
+    e?: React.FormEvent,
+    overrideMainClass?: PlayerClassId,
+    overrideSecondaryClass?: PlayerClassId | null,
+    lockClasses?: boolean
+  ) => {
     if (e) e.preventDefault();
     if (!character || !appearanceInput || savingRig) return;
-    const nextClass = overrideClass || selectedClass;
+    const nextMain = normalizeToFtbJobId(overrideMainClass || selectedClass);
+    let nextSecondary =
+      overrideSecondaryClass !== undefined
+        ? overrideSecondaryClass
+          ? normalizeToFtbJobId(overrideSecondaryClass)
+          : null
+        : selectedSecondaryClass
+        ? normalizeToFtbJobId(selectedSecondaryClass)
+        : null;
+    if (nextSecondary === nextMain) {
+      nextSecondary = nextMain === 'miner' ? 'crafter' : 'miner';
+    }
+    const nextActiveJobs = nextSecondary ? [nextMain, nextSecondary] : [nextMain];
     setSavingRig(true);
     try {
       await onSaveCharacter({
         ...character,
         characterName: charNameInput.trim().slice(0, 28) || character.characterName,
-        playerClass: nextClass,
+        playerClass: nextMain,
+        secondaryClass: nextSecondary,
+        activeJobs: nextActiveJobs,
+        classLocked: false,
         appearance: appearanceInput,
       });
       setRigSavedNotice(true);
@@ -168,11 +233,23 @@ export const AuthHub: React.FC<AuthHubProps> = ({
     try {
       const effectiveAccess: WorldAccessMode =
         hostMultiplayer && newWorldAccess === 'private' ? 'friends' : newWorldAccess;
+      const normMain = normalizeToFtbJobId(selectedClass);
+      const safeSecondary =
+        selectedSecondaryClass && normalizeToFtbJobId(selectedSecondaryClass) !== normMain
+          ? normalizeToFtbJobId(selectedSecondaryClass)
+          : null;
+      const selectedPack = getFtbModpackProfile(newWorldModpack, newWorldMapType);
       const world = await onCreateWorld({
-        name: newWorldName.trim() || 'VeinForge Frontier Prime',
+        name:
+          newWorldName.trim() ||
+          `${selectedPack.shortName} World`,
         seed: Number(newWorldSeed) || 20260,
         mode: newWorldMode,
         accessMode: effectiveAccess,
+        mapType: newWorldMapType,
+        modpackId: newWorldModpack,
+        playerClass: normMain,
+        secondaryClass: safeSecondary,
       });
       if (world) {
         onLaunchWorld(world, hostMultiplayer);
@@ -190,20 +267,28 @@ export const AuthHub: React.FC<AuthHubProps> = ({
   };
 
   const renderClassIcon = (id: PlayerClassId) => {
-    switch (id) {
+    switch (normalizeToFtbJobId(id)) {
       case 'farmer':
         return <Sprout className="w-4 h-4" />;
-      case 'lumberjack':
+      case 'woodcutter':
         return <Trees className="w-4 h-4" />;
-      case 'engineer':
+      case 'hunter':
+        return <Swords className="w-4 h-4" />;
+      case 'builder':
+        return <Wrench className="w-4 h-4" />;
+      case 'crafter':
         return <Cpu className="w-4 h-4" />;
       case 'miner':
+      default:
         return <Pickaxe className="w-4 h-4" />;
     }
   };
 
   const activeClassSpec =
-    PLAYER_CLASSES.find((c) => c.id === selectedClass) || PLAYER_CLASSES[2];
+    PLAYER_CLASSES.find((c) => c.id === normalizeToFtbJobId(selectedClass)) || PLAYER_CLASSES[0];
+  const activeSecondarySpec = selectedSecondaryClass
+    ? PLAYER_CLASSES.find((c) => c.id === normalizeToFtbJobId(selectedSecondaryClass)) || null
+    : null;
 
   return (
     <div className="h-dvh w-full bg-[#0b0f17] text-[#f3f5f8] flex flex-col overflow-y-auto overflow-x-hidden overscroll-y-contain touch-pan-y safe-pt safe-pb safe-pl safe-pr">
@@ -212,10 +297,10 @@ export const AuthHub: React.FC<AuthHubProps> = ({
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-13 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
           <div className="flex items-center gap-2 min-w-0">
             <div className="font-display text-sm sm:text-lg font-bold tracking-tight text-white truncate">
-              VeinForge: Voxel Frontier
+              FTB Ultimate · Draconic Evolution
             </div>
-            <span className="hidden lg:inline-block text-[11px] font-mono text-[#22d3ee] shrink-0">
-              · Endless World
+            <span className="hidden lg:inline-block text-[11px] font-mono text-[#f97316] shrink-0">
+              · 18-Mod Survival · Starter Town · Personal Helper
             </span>
           </div>
 
@@ -262,7 +347,7 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                 }`}
               >
                 <Palette className="w-3.5 h-3.5" />
-                Character &amp; Class
+                Skin &amp; Profile
               </button>
             </nav>
           )}
@@ -325,7 +410,7 @@ export const AuthHub: React.FC<AuthHubProps> = ({
               }`}
             >
               <Palette className="w-3 h-3 shrink-0" />
-              <span className="truncate">Class &amp; Rig</span>
+              <span className="truncate">Skin</span>
             </button>
           </nav>
         )}
@@ -336,47 +421,42 @@ export const AuthHub: React.FC<AuthHubProps> = ({
         {!isSignedIn ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center py-4 sm:py-8">
             <div className="lg:col-span-7 space-y-5">
-              <div className="text-xs font-mono text-[#22d3ee]">
-                VeinForge: Voxel Frontier · Endless 3D Survival, Classes &amp; Co-op Automation
+              <div className="text-xs font-mono text-[#f97316]">
+                Pure FTB Ultimate + Draconic Evolution · 18 Authentic Mods &amp; SMP Plugins
               </div>
               <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight leading-[1.12] text-white">
-                Explore an Endless Voxel World, Choose Your Class &amp; Automate Together.
+                FTB Ultimate Survival, Starter Town &amp; Full Draconic Evolution Endgame.
               </h1>
               <p className="text-sm sm:text-base text-[#94a3b8] leading-relaxed max-w-2xl">
-                Customize your voxel character, pick your class (Farmer, Lumberjack, Engineer, or
-                Miner), claim 2-chunk territories with granular Trusted Friend permissions, hire
-                workers for 1,000 Coins, and build automated factories across an endless 3D world.
+                Build a classic 18-mod <strong>FTB Ultimate</strong> industrial empire (IC2, GregTech, Thermal Expansion, Applied Energistics, BuildCraft, RedPower 2, Railcraft, Factorization, MFR, Soul Shards, Compact Solars, GraviSuite, EnderStorage, Mystcraft, ComputerCraft, Forestry, Thaumcraft) culminating in <strong>Draconic Evolution</strong> Fusion Crafting, Tier 8 Energy Cores, live Reactor stability, and the Outer End Chaos Guardian.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2 text-xs">
                 <div className="rounded-xl border border-white/10 bg-[#111723] p-4 space-y-1.5">
-                  <div className="font-semibold text-[#f59e0b] flex items-center gap-1.5">
+                  <div className="font-semibold text-[#fbbf24] flex items-center gap-1.5">
                     <Flame className="w-4 h-4" />
-                    4 Classes &amp; Hired Workers
+                    Starter Town &amp; Private Vault
                   </div>
                   <p className="text-[#94a3b8] leading-relaxed">
-                    Specialize as Farmer, Lumberjack, Engineer, or Miner and hire autonomous workers
-                    with food upkeep.
+                    Spawn in Starter Town with a Coin Shop for basic resources &amp; starter tools plus a strictly per-player Private Town Vault Chest.
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-[#111723] p-4 space-y-1.5">
                   <div className="font-semibold text-[#10b981] flex items-center gap-1.5">
                     <Layers className="w-4 h-4" />
-                    Endless World &amp; 2-Chunk Claims
+                    1 Combat Survival Helper Each
                   </div>
                   <p className="text-[#94a3b8] leading-relaxed">
-                    Explore infinite procedural terrain, dungeon spawners, and lock down 2-chunk
-                    bases with per-friend permissions.
+                    Every joining player gets 1 personal Helper that gathers your chosen resources/food, fights mobs, upgrades armor/weapons/tools, and respawns in 20s.
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-[#111723] p-4 space-y-1.5">
-                  <div className="font-semibold text-[#22d3ee] flex items-center gap-1.5">
+                  <div className="font-semibold text-[#f97316] flex items-center gap-1.5">
                     <Users className="w-4 h-4" />
-                    Live Co-op Servers
+                    True Survival &amp; Chaos Endgame
                   </div>
                   <p className="text-[#94a3b8] leading-relaxed">
-                    Host public or invite-code sessions with shared storage drives, player trade
-                    boards, and team chat.
+                    Craft every FTB &amp; Draconic machine in classic NEI GUIs, manage Draconic Armor Shields, stabilize Reactors, and shatter Chaos Crystals.
                   </p>
                 </div>
               </div>
@@ -454,20 +534,12 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                       <span className="font-display text-base font-bold text-white">
                         {character.characterName}
                       </span>
-                      <span
-                        className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-mono font-bold border"
-                        style={{
-                          borderColor: activeClassSpec.accentColor,
-                          color: activeClassSpec.accentColor,
-                          backgroundColor: `${activeClassSpec.accentColor}1a`,
-                        }}
-                      >
-                        {renderClassIcon(activeClassSpec.id)}
-                        {activeClassSpec.name} Class
+                      <span className="text-xs font-mono text-[#34d399]">
+                        · Pure FTB Minecraft Survivor
                       </span>
                     </div>
                     <div className="text-xs text-[#94a3b8] mt-0.5">
-                      {activeClassSpec.tagline} · Per-World Progression (Level, Coins &amp; Workers reset in New Worlds)
+                      Customize your Minecraft character appearance and display name across solo &amp; co-op worlds.
                     </div>
                   </div>
                 </div>
@@ -477,7 +549,7 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                   className="rounded-lg border border-[#10b981]/50 bg-[#10b981]/15 hover:bg-[#10b981]/25 px-3.5 py-2 text-xs font-semibold text-[#34d399] inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Palette className="w-3.5 h-3.5" />
-                  Customize Character &amp; Class
+                  Customize Skin
                 </button>
               </div>
             )}
@@ -487,19 +559,35 @@ export const AuthHub: React.FC<AuthHubProps> = ({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* Create New World Panel */}
                 <div className="lg:col-span-5 space-y-4">
-                  <div className="mc-panel p-5 space-y-4">
+                  <div className="mc-panel p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
                     <div>
-                      <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                        <Plus className="w-4 h-4 text-[#10b981]" />
-                        New Endless VeinForge World
+                      <h2 className="font-display text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                        <Plus className="w-4 h-4 text-[#f97316] shrink-0" />
+                        New FTB Ultimate + Draconic World
                       </h2>
                       <p className="text-xs text-[#94a3b8] mt-0.5">
-                        Explore an endless procedural voxel world, gather resources with your class
-                        bonuses, claim 2-chunk territories, and automate machines.
+                        Fresh pure FTB Ultimate survival Overworld with Starter Town, Private Vault Chest, 1 Personal Survival Helper per player, and Draconic Evolution endgame.
                       </p>
                     </div>
 
                     <div className="space-y-3 text-xs">
+                      <div className="rounded-lg border border-[#f97316]/45 bg-[#1a1310] p-2.5 sm:p-3 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-display font-bold text-xs text-[#fb923c]">
+                            FTB Ultimate + Draconic (18 Mods)
+                          </span>
+                          <span className="text-[10px] font-mono text-[#34d399]">
+                            Starter Town · True Survival
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#cbd5e1] leading-relaxed">
+                          IC2 · GregTech · Thermal Expansion · Applied Energistics · BuildCraft · RedPower 2 · Railcraft · Factorization · MFR · Soul Shards · Compact Solars · GraviSuite · EnderStorage · Mystcraft · ComputerCraft · Forestry · Thaumcraft · Draconic Evolution.
+                        </div>
+                        <div className="text-[10px] text-[#94a3b8]">
+                          Starter Town Coin Shop sells basic resources &amp; starter tools only. All FTB &amp; Draconic machines are 100% survival crafted.
+                        </div>
+                      </div>
+
                       <div>
                         <label className="block text-[#cbd5e1] font-medium mb-1">World Name</label>
                         <input
@@ -507,26 +595,26 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                           value={newWorldName}
                           onChange={(e) => setNewWorldName(e.target.value)}
                           maxLength={40}
-                          className="w-full rounded-lg border border-white/12 bg-[#0b0f17] px-3 py-2 text-white focus:outline-none focus:border-[#22d3ee]"
+                          className="w-full min-w-0 rounded-lg border border-white/12 bg-[#0b0f17] px-3 py-2 text-white focus:outline-none focus:border-[#22d3ee]"
                         />
                       </div>
 
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="min-w-0">
                           <label className="block text-[#cbd5e1] font-medium mb-1">World Seed</label>
                           <input
                             type="number"
                             value={newWorldSeed}
                             onChange={(e) => setNewWorldSeed(Number(e.target.value))}
-                            className="w-full rounded-lg border border-white/12 bg-[#0b0f17] px-3 py-2 font-mono text-white focus:outline-none focus:border-[#22d3ee]"
+                            className="w-full min-w-0 rounded-lg border border-white/12 bg-[#0b0f17] px-3 py-2 font-mono text-white focus:outline-none focus:border-[#22d3ee]"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-[#cbd5e1] font-medium mb-1">Visibility</label>
                           <select
                             value={newWorldAccess}
                             onChange={(e) => setNewWorldAccess(e.target.value as WorldAccessMode)}
-                            className="w-full rounded-lg border border-white/12 bg-[#0b0f17] px-2.5 py-2 text-white focus:outline-none focus:border-[#22d3ee]"
+                            className="w-full min-w-0 rounded-lg border border-white/12 bg-[#0b0f17] px-2.5 py-2 text-white focus:outline-none focus:border-[#22d3ee]"
                           >
                             <option value="friends">Friends (Code)</option>
                             <option value="public">Public Browser</option>
@@ -535,15 +623,17 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                         </div>
                       </div>
 
-                      <div>
+                      <div className="min-w-0">
                         <label className="block text-[#cbd5e1] font-medium mb-1">Gameplay Mode</label>
                         <select
                           value={newWorldMode}
                           onChange={(e) => setNewWorldMode(e.target.value as WorldMode)}
-                          className="w-full rounded-lg border border-white/12 bg-[#0b0f17] px-3 py-2 text-white focus:outline-none focus:border-[#22d3ee]"
+                          className="w-full min-w-0 rounded-lg border border-white/12 bg-[#0b0f17] px-3 py-2 text-white focus:outline-none focus:border-[#22d3ee]"
                         >
-                          <option value="survival">Survival Progression (Hunger, Mobs, Classes &amp; Tech)</option>
-                          <option value="peaceful">Creative Sandbox (Infinite Resources &amp; Tech)</option>
+                          <option value="survival">
+                            Survival FTB Minecraft (10 Hearts, Hunger &amp; Full Tech)
+                          </option>
+                          <option value="peaceful">Creative / Peaceful (Infinite Building &amp; Tech)</option>
                         </select>
                       </div>
                     </div>
@@ -592,25 +682,103 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                   </div>
                 </div>
 
-                {/* Saved Cloud Worlds List */}
+                {/* Saved Worlds List */}
                 <div className="lg:col-span-7">
                   <div className="mc-panel p-5 space-y-4">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                        <Wrench className="w-4 h-4 text-[#22d3ee]" />
-                        Saved Cloud Worlds ({myWorlds.length})
+                        {cloudQuotaPaused ? (
+                          <HardDrive className="w-4 h-4 text-[#f59e0b]" />
+                        ) : (
+                          <Wrench className="w-4 h-4 text-[#22d3ee]" />
+                        )}
+                        {cloudQuotaPaused ? 'Saved Worlds (Local Device)' : 'Saved Worlds'} ({myWorlds.length})
                       </h2>
-                      <span className="text-xs text-[#94a3b8]">Endless Procedural Terrain · Synced</span>
+                      <div className="flex items-center gap-1.5">
+                        {onExportLocalBackup && (
+                          <button
+                            type="button"
+                            onClick={onExportLocalBackup}
+                            title="Download all worlds & character as a local .json backup file"
+                            className="rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-[#cbd5e1] inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#22d3ee]" />
+                            Backup
+                          </button>
+                        )}
+                        {onImportLocalBackup && (
+                          <>
+                            <input
+                              ref={backupFileInputRef}
+                              type="file"
+                              accept="application/json,.json"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) {
+                                  void onImportLocalBackup(file);
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => backupFileInputRef.current?.click()}
+                              title="Import a local .json backup file"
+                              className="rounded-lg border border-white/12 bg-white/5 hover:bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-[#cbd5e1] inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Upload className="w-3.5 h-3.5 text-[#10b981]" />
+                              Import
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
+
+                    {cloudQuotaPaused && (
+                      <div className="rounded-xl border border-[#f59e0b]/40 bg-[#f59e0b]/10 p-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="text-xs font-bold text-[#fbbf24] flex items-center gap-1.5">
+                            <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                            Firestore Daily Quota Reached · Auto-Saving to This Device
+                          </div>
+                          <p className="text-[11px] text-[#fde68a]/90">
+                            All world &amp; character progress is automatically stored on your device. Cloud sync resumes when quota resets tomorrow.
+                          </p>
+                        </div>
+                        {onRetryCloudSync && (
+                          <button
+                            type="button"
+                            disabled={retryingSync}
+                            onClick={async () => {
+                              setRetryingSync(true);
+                              try {
+                                await onRetryCloudSync();
+                              } finally {
+                                setRetryingSync(false);
+                              }
+                            }}
+                            className="rounded-lg border border-[#f59e0b]/50 bg-[#f59e0b]/20 hover:bg-[#f59e0b]/30 px-2.5 py-1.5 text-[11px] font-semibold text-[#fde68a] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${retryingSync ? 'animate-spin' : ''}`} />
+                            {retryingSync ? 'Checking...' : 'Retry Cloud Sync'}
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {worldsLoading ? (
                       <div className="py-10 text-center text-xs text-[#94a3b8]">
                         Loading your saved worlds...
                       </div>
                     ) : myWorlds.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-white/12 py-10 px-4 text-center text-xs text-[#94a3b8]">
-                        No worlds saved yet. Create your first endless VeinForge world on the left to
-                        play solo or host a live co-op session.
+                      <div className="rounded-xl border border-dashed border-white/12 py-10 px-4 text-center text-xs text-[#94a3b8] space-y-1.5">
+                        <div className="font-semibold text-[#e2e8f0]">
+                          Clean Slate Ready · Legacy Worlds Cleared
+                        </div>
+                        <p>
+                          Create your fresh FTB Ultimate + Draconic Evolution world on the left to spawn in Starter Town with your Personal Survival Helper.
+                        </p>
                       </div>
                     ) : (
                       <div className="space-y-3">
@@ -619,6 +787,9 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                             (a, b) => a + (b || 0),
                             0
                           );
+                          const isSkyblock = w.mapType === 'skyblock';
+                          const isOneBlock = w.mapType === 'oneblock';
+                          const packMeta = getFtbModpackProfile(w.modpackId, w.mapType);
                           return (
                             <div
                               key={w.id}
@@ -626,8 +797,23 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                             >
                               <div className="flex flex-wrap items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="font-display text-sm font-bold text-white truncate">
-                                    {w.name}
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-display text-sm font-bold text-white truncate">
+                                      {w.name}
+                                    </span>
+                                    {isSkyblock ? (
+                                      <span className="rounded border border-[#10b981]/50 bg-[#10b981]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#34d399]">
+                                        SKYBLOCK · {packMeta.shortName.toUpperCase()}
+                                      </span>
+                                    ) : isOneBlock ? (
+                                      <span className="rounded border border-[#38bdf8]/50 bg-[#38bdf8]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#7dd3fc]">
+                                        ONEBLOCK · PHASE {w.oneBlockState?.currentPhase || 1}/10
+                                      </span>
+                                    ) : (
+                                      <span className="rounded border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#fde68a]">
+                                        {packMeta.shortName.toUpperCase()}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-xs text-[#94a3b8] font-mono mt-0.5 tabular-nums">
                                     Code <span className="text-[#22d3ee]">{w.inviteCode}</span> · Seed{' '}
@@ -763,11 +949,11 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                   </form>
 
                   <div className="rounded-xl border border-white/10 bg-[#111723] p-4 space-y-2 text-xs">
-                    <div className="font-semibold text-white">How Co-op Sync Works</div>
+                    <div className="font-semibold text-white">How Co-op &amp; Skyblock Sync Works</div>
                     <ul className="space-y-1.5 text-[#94a3b8]">
-                      <li>• Up to 8 players share one real-time endless 3D world via WebSockets.</li>
-                      <li>• Claim 2-chunk territories and configure per-friend permissions (Machines, Build, Chests, Levers).</li>
-                      <li>• Post item &amp; coin trades on the Co-op Trade Board and team chat in real time.</li>
+                      <li>• Up to 8 players share one real-time 3D world via WebSockets.</li>
+                      <li>• On Skyblock maps, every player who joins gets their own spacious pre-claimed 24×24 island + 1 Solar Panel &amp; 1 Auto Miner.</li>
+                      <li>• Add Trusted Friends and toggle 5 granular permissions per friend (Place, Break, Machines, Chests, Levers).</li>
                     </ul>
                   </div>
                 </div>
@@ -779,7 +965,7 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                       <div>
                         <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
                           <Globe className="w-4 h-4 text-[#10b981]" />
-                          Live Public VeinForge Servers ({liveWorlds.length})
+                          Live Public BlockCraft Servers ({liveWorlds.length})
                         </h2>
                         <p className="text-xs text-[#94a3b8] mt-0.5">
                           Auto-refreshes every 6 seconds from the live multiplayer server.
@@ -823,11 +1009,16 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                             className="rounded-xl border border-white/10 bg-[#121826] p-4 flex flex-wrap items-center justify-between gap-3"
                           >
                             <div className="space-y-1 min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="w-2 h-2 rounded-full bg-[#10b981] shrink-0" />
                                 <span className="font-display text-sm font-bold text-white truncate">
                                   {srv.name}
                                 </span>
+                                {srv.mapType === 'skyblock' && (
+                                  <span className="rounded border border-[#10b981]/50 bg-[#10b981]/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#34d399]">
+                                    SKYBLOCK
+                                  </span>
+                                )}
                                 <span className="font-mono text-xs text-[#22d3ee]">
                                   {srv.inviteCode}
                                 </span>
@@ -865,7 +1056,7 @@ export const AuthHub: React.FC<AuthHubProps> = ({
               </div>
             )}
 
-            {/* TAB 3: CHARACTER CUSTOMIZER & PLAYER CLASS SELECTION */}
+            {/* TAB 3: CHARACTER CUSTOMIZER & MULTI-CLASS CREATION */}
             {activeTab === 'engineer' && character && appearanceInput && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* Left Column: Voxel Character Appearance Customizer */}
@@ -903,8 +1094,8 @@ export const AuthHub: React.FC<AuthHubProps> = ({
                         <h2 className="font-display text-base font-bold text-white">
                           {charNameInput || character.characterName}
                         </h2>
-                        <div className="font-mono text-xs text-[#22d3ee]">
-                          {activeClassSpec.name} Class · {activeClassSpec.title}
+                        <div className="font-mono text-xs text-[#34d399]">
+                          Pure FTB Minecraft Survivor
                         </div>
                       </div>
                     </div>
@@ -1028,111 +1219,47 @@ export const AuthHub: React.FC<AuthHubProps> = ({
 
                   <div className="flex items-center justify-between pt-2">
                     <span className="text-xs text-[#10b981]">
-                      {rigSavedNotice ? 'Character & Class saved to cloud!' : ''}
+                      {rigSavedNotice ? 'Character saved to cloud!' : ''}
                     </span>
                     <button
                       type="submit"
                       disabled={savingRig}
-                      className="rounded-lg bg-[#10b981] hover:bg-[#34d399] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#06130e] cursor-pointer"
+                      className="min-h-[44px] sm:min-h-[36px] rounded-lg bg-[#10b981] hover:bg-[#34d399] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#06130e] cursor-pointer"
                     >
-                      {savingRig ? 'Saving...' : 'Save Character & Class'}
+                      {savingRig ? 'Saving...' : 'Save Character'}
                     </button>
                   </div>
                 </form>
 
-                {/* Right Column: Choose Your Player Class (Farmer, Lumberjack, Engineer, Miner) */}
+                {/* Right Column: Pure FTB Modpack Features Summary */}
                 <div className="lg:col-span-7 mc-panel p-5 space-y-4">
                   <div>
                     <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-[#f59e0b]" />
-                      Choose Your Character Class &amp; Special Bonuses
+                      <Sparkles className="w-4 h-4 text-[#22d3ee]" />
+                      Pure FTB Minecraft Mechanics
                     </h2>
-                    <p className="text-xs text-[#94a3b8] mt-0.5">
-                      Each class unlocks special passive bonuses in the endless world. Click any
-                      class below to select and save it.
+                    <p className="text-xs text-[#94a3b8] mt-1">
+                      Every player starts on equal footing—zero pay-to-win shortcuts. Progression comes from Minecraft survival, mining, crafting, Base Guards, and FTB automation.
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {PLAYER_CLASSES.map((cls) => {
-                      const isSelected = cls.id === selectedClass;
-                      return (
-                        <div
-                          key={cls.id}
-                          onClick={() => {
-                            setSelectedClass(cls.id);
-                            void handleSaveCharEdit(undefined, cls.id);
-                          }}
-                          className={`rounded-xl border p-4 flex flex-col justify-between cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'border-[#10b981] bg-[#10b981]/12'
-                              : 'border-white/10 bg-[#121826] hover:border-white/25'
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className="p-2 rounded-lg border"
-                                  style={{
-                                    borderColor: cls.accentColor,
-                                    color: cls.accentColor,
-                                    backgroundColor: `${cls.accentColor}1a`,
-                                  }}
-                                >
-                                  {renderClassIcon(cls.id)}
-                                </span>
-                                <div>
-                                  <div className="font-display text-sm font-bold text-white">
-                                    {cls.name}
-                                  </div>
-                                  <div
-                                    className="text-[11px] font-medium"
-                                    style={{ color: cls.accentColor }}
-                                  >
-                                    {cls.title}
-                                  </div>
-                                </div>
-                              </div>
-                              {isSelected && (
-                                <span className="inline-flex items-center gap-1 rounded bg-[#10b981] px-2 py-0.5 text-[10px] font-mono font-bold text-[#06130e]">
-                                  <Check className="w-3 h-3" />
-                                  ACTIVE
-                                </span>
-                              )}
-                            </div>
-
-                            <ul className="mt-3 space-y-1.5 border-t border-white/10 pt-2.5 text-[11px] text-[#cbd5e1]">
-                              {cls.bonuses.map((b, idx) => (
-                                <li key={idx} className="flex items-start gap-1.5">
-                                  <span
-                                    className="mt-1 w-1.5 h-1.5 rounded-full shrink-0"
-                                    style={{ backgroundColor: cls.accentColor }}
-                                  />
-                                  <span>{b}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedClass(cls.id);
-                              void handleSaveCharEdit(undefined, cls.id);
-                            }}
-                            className={`mt-3 w-full rounded-lg py-1.5 text-xs font-semibold cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#10b981]/20 text-[#34d399] border border-[#10b981]/40'
-                                : 'bg-white/8 text-white hover:bg-[#10b981] hover:text-[#06130e]'
-                            }`}
-                          >
-                            {isSelected ? `Selected: ${cls.name}` : `Choose ${cls.name} Class`}
-                          </button>
-                        </div>
-                      );
-                    })}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-lg border border-white/10 bg-[#121826] p-3.5 space-y-1">
+                      <div className="font-bold text-[#34d399]">Vanilla Core &amp; Combat</div>
+                      <p className="text-[#94a3b8]">3×3 Crafting, Cobblestone Furnace, Bookshelf Enchanting, Anvil, Offhand Shield, Light-Level Mob Spawning, and Passive Animal Breeding.</p>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#121826] p-3.5 space-y-1">
+                      <div className="font-bold text-[#38bdf8]">FTB Chunks &amp; Vein-Mining</div>
+                      <p className="text-[#94a3b8]">Press M to open the 15×15 FTB Chunks map to claim (max 25) and force-load (max 8) chunks with Creeper protection, F9 for borders, and ~ for Vein-Mining.</p>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#121826] p-3.5 space-y-1">
+                      <div className="font-bold text-[#fbbf24]">ProjectE &amp; Tinkers&apos; Smeltery</div>
+                      <p className="text-[#94a3b8]">Burn items into EMC at the Transmutation Table, upgrade MK1–MK3 Energy Collectors, and melt 2× ores &amp; Manyullyn alloys in the Smeltery.</p>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#121826] p-3.5 space-y-1">
+                      <div className="font-bold text-[#c084fc]">AE2, Flux Networks &amp; The End</div>
+                      <p className="text-[#94a3b8]">Store thousands of items in ME Drives, beam wireless FE across dimensions via Flux Plugs/Points, and defeat the Wither &amp; Ender Dragon.</p>
+                    </div>
                   </div>
                 </div>
               </div>

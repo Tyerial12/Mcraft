@@ -9,7 +9,9 @@ import {
 import {
   CHUNK_SIZE,
   chunkKey,
+  getBiomeAt,
   getChunkBlockBounds,
+  getLandmarkBuildsInRange,
   getSurfaceHeight,
   MINIMAP_VIEW_SPAN_XZ,
   worldToChunk,
@@ -80,11 +82,16 @@ function getOrRenderChunkTile(
         ctx.fillStyle = (wx + wz) % 2 === 0 ? '#64748b' : '#475569';
       } else {
         const h = getSurfaceHeight(seed, wx, wz);
-        const shade = Math.min(255, Math.max(46, 76 + h * 14));
+        const biome = getBiomeAt(seed, wx, wz);
+        const [br, bg, bb] = biome.minimapBaseRgb;
+        const delta = h * 9;
+        const r = Math.min(255, Math.max(24, Math.round(br + delta * 0.75)));
+        const g = Math.min(255, Math.max(28, Math.round(bg + delta)));
+        const b = Math.min(255, Math.max(24, Math.round(bb + delta * 0.75)));
         ctx.fillStyle =
-          h <= 0
+          h <= 0 && biome.id === 'emerald_plains'
             ? '#b8a572'
-            : `rgb(${Math.round(shade * 0.52)}, ${shade}, ${Math.round(shade * 0.44)})`;
+            : `rgb(${r}, ${g}, ${b})`;
       }
       ctx.fillRect(lx, lz, 1, 1);
     }
@@ -268,23 +275,82 @@ export const VoxelMinimap: React.FC<VoxelMinimapProps> = React.memo(({
         }
       }
 
-      // 4. Town Safe Zones (masked by Fog-of-War)
-      const towns = getWorldTowns(seed);
+      // 4. Spawn Town, Far-Apart Peaceful Villages, Hard Raid Strongholds & Wilderness Builds
+      const towns = getWorldTowns(seed, playerX, playerZ, 380);
+      let nearestHardVillage: { x: number; z: number; dist: number } | null = null;
+      let nearestPeacefulVillage: { x: number; z: number; dist: number } | null = null;
       for (const t of towns) {
+        const dist = Math.hypot(t.centerX - playerX, t.centerZ - playerZ);
+        if (!t.isMainSpawn) {
+          if (t.isHardVillage) {
+            if (!nearestHardVillage || dist < nearestHardVillage.dist) {
+              nearestHardVillage = { x: t.centerX, z: t.centerZ, dist };
+            }
+          } else {
+            if (!nearestPeacefulVillage || dist < nearestPeacefulVillage.dist) {
+              nearestPeacefulVillage = { x: t.centerX, z: t.centerZ, dist };
+            }
+          }
+        }
         const tk = chunkKey(worldToChunk(t.centerX), worldToChunk(t.centerZ));
-        if (!exploredSet.has(tk)) continue;
+        if (!t.isMainSpawn && !exploredSet.has(tk) && dist > 84) continue;
         const tx = (t.centerX - viewMinX) * scale;
         const tz = (t.centerZ - viewMinZ) * scale;
         const tr = t.radius * scale;
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+        ctx.fillStyle = t.isMainSpawn
+          ? 'rgba(52, 211, 153, 0.18)'
+          : t.isHardVillage
+            ? 'rgba(239, 68, 68, 0.22)'
+            : 'rgba(251, 191, 36, 0.16)';
         ctx.beginPath();
         ctx.arc(tx, tz, tr, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.78)';
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = t.isMainSpawn
+          ? 'rgba(52, 211, 153, 0.85)'
+          : t.isHardVillage
+            ? 'rgba(248, 113, 113, 0.92)'
+            : 'rgba(251, 191, 36, 0.82)';
+        ctx.lineWidth = 1.35;
         ctx.stroke();
-        ctx.fillStyle = '#fde68a';
-        ctx.fillRect(tx - 2, tz - 2, 4, 4);
+        ctx.fillStyle = t.isMainSpawn ? '#6ee7b7' : t.isHardVillage ? '#ef4444' : '#fde68a';
+        ctx.fillRect(tx - 2.4, tz - 2.4, 4.8, 4.8);
+      }
+
+      // Edge radar compass beacons pointing toward nearest Far-Apart Hard Raid Village (crimson) & Peaceful Village (gold)
+      const drawEdgeBeacon = (wx: number, wz: number, color: string) => {
+        const rawX = (wx - viewMinX) * scale;
+        const rawZ = (wz - viewMinZ) * scale;
+        if (rawX >= 6 && rawX <= mapPx - 6 && rawZ >= 6 && rawZ <= mapPx - 6) return;
+        const bx = Math.max(5, Math.min(mapPx - 5, rawX));
+        const bz = Math.max(5, Math.min(mapPx - 5, rawZ));
+        ctx.fillStyle = color;
+        ctx.strokeStyle = '#090d14';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(bx, bz, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      };
+      if (nearestPeacefulVillage) {
+        drawEdgeBeacon(nearestPeacefulVillage.x, nearestPeacefulVillage.z, '#fbbf24');
+      }
+      if (nearestHardVillage) {
+        drawEdgeBeacon(nearestHardVillage.x, nearestHardVillage.z, '#ef4444');
+      }
+
+      // 4.5 Procedural Minecraft Wilderness Builds (Pyramids, Watchtowers, Ruined Portals, Cabins)
+      const landmarks = getLandmarkBuildsInRange(seed, playerX, playerZ, 75);
+      for (const lm of landmarks) {
+        const lk = chunkKey(worldToChunk(lm.x), worldToChunk(lm.z));
+        if (!exploredSet.has(lk)) continue;
+        const lmx = (lm.x - viewMinX) * scale;
+        const lmz = (lm.z - viewMinZ) * scale;
+        if (lmx < -4 || lmx > mapPx + 4 || lmz < -4 || lmz > mapPx + 4) continue;
+        ctx.fillStyle = '#c084fc';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.9;
+        ctx.fillRect(lmx - 2, lmz - 2, 4, 4);
+        ctx.strokeRect(lmx - 2, lmz - 2, 4, 4);
       }
 
       // 5. Placed Torches + 1-Chunk (12-block) Anti-Mob Safe Radius (masked by Fog-of-War)
@@ -438,18 +504,19 @@ export const VoxelMinimap: React.FC<VoxelMinimapProps> = React.memo(({
   ]);
 
   const exploredCount = new Set([...exploredChunks, ...activeChunkKeys]).size;
+  const currentBiome = getBiomeAt(seed, playerX, playerZ);
 
   return (
-    <div className="hud-glass rounded-xl p-2 select-none w-[152px] sm:w-[172px]">
-      <div className="flex items-center justify-between mb-1.5 px-0.5">
-        <span className="font-mono text-[10px] text-[#cbd5e1] tabular-nums">
+    <div className="hud-glass rounded-xl p-1.5 sm:p-2 select-none w-[124px] sm:w-[168px]">
+      <div className="flex items-center justify-between mb-1 px-0.5">
+        <span className="font-mono text-[9px] sm:text-[10px] text-[#cbd5e1] tabular-nums truncate">
           X {Math.floor(playerX)} · Z {Math.floor(playerZ)}
         </span>
         <button
           type="button"
           onClick={onMinimize}
           title="Collapse minimap"
-          className="p-0.5 text-[#94a3b8] hover:text-white cursor-pointer"
+          className="p-0.5 text-[#94a3b8] hover:text-white cursor-pointer shrink-0"
         >
           <Minimize2 className="w-3 h-3" />
         </button>
@@ -460,9 +527,15 @@ export const VoxelMinimap: React.FC<VoxelMinimapProps> = React.memo(({
         height={144}
         className="w-full aspect-square rounded-lg border border-white/10 block"
       />
-      <div className="mt-1.5 px-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums text-[#94a3b8]">
-        <span className="text-[#38bdf8]">∞ Endless</span>
-        <span>{exploredCount} Chunks</span>
+      <div className="mt-1.5 px-0.5 flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums text-[#94a3b8]">
+        <span
+          className="truncate font-semibold"
+          style={{ color: currentBiome.accentColor }}
+          title={`${currentBiome.name} — ${currentBiome.specialtyOres}`}
+        >
+          {currentBiome.shortName}
+        </span>
+        <span className="shrink-0">{exploredCount}c</span>
       </div>
     </div>
   );

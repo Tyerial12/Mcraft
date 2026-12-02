@@ -1,30 +1,32 @@
 import type { DayNightState, WeatherKind, WeatherState } from '../types/game.ts';
+import { isBloodMoonNight } from './progressionBalance.ts';
 
 /**
- * Real-life 6-hour Day / 6-hour Night cycle (12-hour full cycle),
- * anchored to each world's creation timestamp so EVERY newly created world
- * starts at crisp, sunny Daylight with 6 full hours before first nightfall.
+ * Authentic Minecraft & FTB Modded 20-Minute Day/Night Cycle (24,000 Minecraft Ticks):
+ * - Full 24,000-tick cycle = 20 real-life minutes (1,200,000 ms; 20 ticks = 1 second).
+ * - Daylight Window (0t .. 12,000t / 06:00 .. 18:00) = 10 minutes (600,000 ms)
+ * - Nightfall Window (12,000t .. 24,000t / 18:00 .. 06:00) = 10 minutes (600,000 ms)
+ * - Includes 8 Minecraft Lunar Phases + FTB Blood Moon events (Night 7+, every 7 nights)!
  */
-export const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
-export const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+export const SIX_HOURS_MS = 10 * 60 * 1000; // 10-minute half-cycle (12,000 Minecraft ticks)
+export const TWELVE_HOURS_MS = 20 * 60 * 1000; // 20-minute full cycle (24,000 Minecraft ticks)
+export const MINECRAFT_TICKS_PER_DAY = 24000;
 
-/**
- * Deterministic world-synced weather windows:
- * - First 90s of a brand-new world stay Clear so players spawn under sunny skies.
- * - Thereafter, weather rolls every 150 seconds (2m 30s) deterministically from
- *   (worldSeed, windowIndex) so all multiplayer clients share identical weather.
- */
-export const WEATHER_GRACE_MS = 90 * 1000;
-export const WEATHER_WINDOW_MS = 150 * 1000;
+export const MINECRAFT_MOON_PHASES = [
+  'Full Moon',
+  'Waning Gibbous',
+  'Third Quarter',
+  'Waning Crescent',
+  'New Moon',
+  'Waxing Crescent',
+  'First Quarter',
+  'Waxing Gibbous',
+] as const;
+
+export const WEATHER_GRACE_MS = 5 * 60 * 1000; // 5-minute clear opening
+export const WEATHER_WINDOW_MS = 4 * 60 * 1000; // 4-minute calmer weather windows
 
 function formatDuration(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  return `${hours}h ${String(minutes).padStart(2, '0')}m`;
-}
-
-function formatWeatherDuration(ms: number): string {
   const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
@@ -32,6 +34,19 @@ function formatWeatherDuration(ms: number): string {
     return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
   }
   return `${seconds}s`;
+}
+
+function formatWeatherDuration(ms: number): string {
+  return formatDuration(ms);
+}
+
+function formatMinecraftClock(ticks: number): string {
+  // In Minecraft: 0 ticks = 06:00 AM, 6000 ticks = 12:00 PM, 12000 ticks = 18:00 PM, 18000 ticks = 00:00 AM
+  const shiftedTicks = (ticks + 6000) % 24000;
+  const totalMinutes = Math.floor((shiftedTicks / 24000) * 24 * 60);
+  const hours = Math.floor(totalMinutes / 60) % 24;
+  const mins = Math.floor((totalMinutes % 60) / 10) * 10;
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 }
 
 function hashWeatherRoll(seed: number, windowIndex: number): number {
@@ -43,9 +58,8 @@ function hashWeatherRoll(seed: number, windowIndex: number): number {
 
 function resolveRawWeatherKind(seed: number, windowIndex: number): WeatherKind {
   const r = hashWeatherRoll(seed, windowIndex);
-  // ~54% Clear Skies, ~25% Light Rain, ~21% Dense Fog
-  if (r < 0.54) return 'clear';
-  if (r < 0.79) return 'light_rain';
+  if (r < 0.56) return 'clear';
+  if (r < 0.81) return 'light_rain';
   return 'fog';
 }
 
@@ -68,7 +82,8 @@ function blendHexColors(baseHex: string, tintHex: string, factor: number): strin
 export function getWeatherState(
   nowMs: number = Date.now(),
   worldCreatedAtMs?: number,
-  worldSeed: number = 1001
+  worldSeed: number = 1001,
+  weatherOverride?: WeatherKind | null
 ): WeatherState {
   const elapsedMs =
     typeof worldCreatedAtMs === 'number' && Number.isFinite(worldCreatedAtMs)
@@ -78,7 +93,10 @@ export function getWeatherState(
   let kind: WeatherKind = 'clear';
   let msUntilNextChange = WEATHER_GRACE_MS;
 
-  if (elapsedMs < WEATHER_GRACE_MS) {
+  if (weatherOverride === 'clear' || weatherOverride === 'light_rain' || weatherOverride === 'fog') {
+    kind = weatherOverride;
+    msUntilNextChange = WEATHER_WINDOW_MS;
+  } else if (elapsedMs < WEATHER_GRACE_MS) {
     kind = 'clear';
     msUntilNextChange = WEATHER_GRACE_MS - elapsedMs;
   } else {
@@ -88,7 +106,6 @@ export function getWeatherState(
     msUntilNextChange = WEATHER_WINDOW_MS - windowOffset;
 
     const currentRoll = resolveRawWeatherKind(worldSeed, windowIndex);
-    // Prevent 3 consecutive inclement windows so skies always clear periodically
     if (
       currentRoll !== 'clear' &&
       windowIndex >= 2 &&
@@ -145,63 +162,134 @@ export function getWeatherState(
   };
 }
 
-export function getDayNightState(
-  nowMs: number = Date.now(),
+export function computeSleepOffsetToDawn(
+  nowMs: number,
   worldCreatedAtMs?: number,
-  worldSeed: number = 1001
-): DayNightState {
-  // Anchor cycle to world creation time so every newly created world starts at bright Day.
-  // If no world timestamp is given yet, default to fresh morning Day (elapsed = 0).
-  const elapsedMs =
+  currentOffsetMs: number = 0
+): number {
+  const baseElapsed =
     typeof worldCreatedAtMs === 'number' && Number.isFinite(worldCreatedAtMs)
       ? Math.max(0, nowMs - worldCreatedAtMs)
       : 0;
+  const totalElapsed = baseElapsed + Math.max(0, currentOffsetMs);
+  const cyclePos = totalElapsed % TWELVE_HOURS_MS;
+  const targetDayPos = Math.ceil(SIX_HOURS_MS * 0.085);
+  const delta =
+    cyclePos < targetDayPos
+      ? targetDayPos - cyclePos
+      : TWELVE_HOURS_MS - cyclePos + targetDayPos;
+  return Math.max(0, currentOffsetMs) + delta;
+}
 
-  const weather = getWeatherState(nowMs, worldCreatedAtMs, worldSeed);
+export function computeTimeOffsetForTarget(
+  nowMs: number,
+  worldCreatedAtMs: number | undefined,
+  currentOffsetMs: number = 0,
+  target: 'day' | 'night' | 'dawn' | 'dusk'
+): number {
+  const baseElapsed =
+    typeof worldCreatedAtMs === 'number' && Number.isFinite(worldCreatedAtMs)
+      ? Math.max(0, nowMs - worldCreatedAtMs)
+      : 0;
+  const safeCurrent = Math.max(0, currentOffsetMs || 0);
+  const totalElapsed = baseElapsed + safeCurrent;
+  const cyclePos = totalElapsed % TWELVE_HOURS_MS;
+
+  let targetPos = Math.ceil(SIX_HOURS_MS * 0.14); // 1000t morning Day
+  if (target === 'dawn') {
+    targetPos = Math.ceil(SIX_HOURS_MS * 0.03); // 350t Sunrise
+  } else if (target === 'dusk') {
+    targetPos = Math.floor(SIX_HOURS_MS * 0.93); // 11200t Sunset
+  } else if (target === 'night') {
+    targetPos = SIX_HOURS_MS + Math.ceil(SIX_HOURS_MS * 0.12); // 13400t Night
+  }
+
+  let delta =
+    cyclePos <= targetPos
+      ? targetPos - cyclePos
+      : TWELVE_HOURS_MS - cyclePos + targetPos;
+  if (target === 'dawn' && totalElapsed + delta < TWELVE_HOURS_MS) {
+    delta += TWELVE_HOURS_MS;
+  }
+  return safeCurrent + delta;
+}
+
+export function canSleepAtTime(
+  nowMs: number = Date.now(),
+  worldCreatedAtMs?: number,
+  worldSeed: number = 1001,
+  timeOffsetMs: number = 0
+): boolean {
+  return getDayNightState(nowMs, worldCreatedAtMs, worldSeed, timeOffsetMs).isNight;
+}
+
+export function getDayNightState(
+  nowMs: number = Date.now(),
+  worldCreatedAtMs?: number,
+  worldSeed: number = 1001,
+  timeOffsetMs: number = 0,
+  weatherOverride?: WeatherKind | null
+): DayNightState {
+  const baseElapsed =
+    typeof worldCreatedAtMs === 'number' && Number.isFinite(worldCreatedAtMs)
+      ? Math.max(0, nowMs - worldCreatedAtMs)
+      : 0;
+  const elapsedMs = baseElapsed + Math.max(0, timeOffsetMs || 0);
+
+  const weather = getWeatherState(nowMs, worldCreatedAtMs, worldSeed, weatherOverride);
 
   const cycleNumber = Math.floor(elapsedMs / TWELVE_HOURS_MS);
+  const minecraftDay = cycleNumber + 1;
   const cyclePos = elapsedMs % TWELVE_HOURS_MS;
+  const cycleProgress = cyclePos / TWELVE_HOURS_MS;
+  const minecraftTicks = Math.floor(cycleProgress * MINECRAFT_TICKS_PER_DAY);
+  const clockLabel = formatMinecraftClock(minecraftTicks);
+  const moonPhaseName = MINECRAFT_MOON_PHASES[cycleNumber % MINECRAFT_MOON_PHASES.length];
+
   const isNight = cyclePos >= SIX_HOURS_MS;
+  // FTB Blood Moon triggers on Night 7+ and repeats every 7 nights (protected during early game)
+  const isBloodMoon = isNight && isBloodMoonNight(cycleNumber, worldSeed);
+
   const phaseElapsed = isNight ? cyclePos - SIX_HOURS_MS : cyclePos;
-  const progress = phaseElapsed / SIX_HOURS_MS; // 0..1 within current 6h window
+  const progress = phaseElapsed / SIX_HOURS_MS; // 0..1 within current 10m half-cycle
   const msUntilNextTransition = SIX_HOURS_MS - phaseElapsed;
 
   let phase: DayNightState['phase'] = isNight ? 'night' : 'day';
-  // On a brand-new world's very first day (cycleNumber === 0), skip dim dawn so it starts immediately in bright Day.
   if (!isNight && cycleNumber > 0 && progress < 0.08) phase = 'dawn';
   else if (!isNight && progress > 0.9) phase = 'dusk';
 
   let baseSolarEfficiency = 0;
   let sunElevation = 0.14;
-  let skyHex = '#0d1526';
-  let fogHex = '#111c33';
-  let sunHex = '#8fb4e8';
-  let ambientIntensity = 0.34;
-  let sunIntensity = 0.42;
-  let cycleLabel = `Night · Dawn in ${formatDuration(msUntilNextTransition)}`;
+  let skyHex = isBloodMoon ? '#24080d' : '#0a1122';
+  let fogHex = isBloodMoon ? '#310b12' : '#0e172c';
+  let sunHex = isBloodMoon ? '#f43f5e' : '#8fb4e8';
+  let ambientIntensity = isBloodMoon ? 0.3 : 0.34;
+  let sunIntensity = isBloodMoon ? 0.48 : 0.42;
+  let cycleLabel = isBloodMoon
+    ? `Blood Moon (${clockLabel}) · Dawn in ${formatDuration(msUntilNextTransition)}`
+    : `Night · ${moonPhaseName} (${clockLabel}) · Dawn in ${formatDuration(msUntilNextTransition)}`;
 
   if (phase === 'day') {
     const sunArc = Math.sin(progress * Math.PI);
     baseSolarEfficiency = Math.max(0.65, Math.min(1, 0.55 + sunArc * 0.5));
     sunElevation = 0.45 + sunArc * 0.55;
-    skyHex = '#7eb8e8';
-    fogHex = '#9ac9ee';
-    sunHex = '#fff4d6';
-    ambientIntensity = 0.82;
-    sunIntensity = 1.38;
-    cycleLabel = `Day · Night in ${formatDuration(msUntilNextTransition)}`;
+    skyHex = '#78a7ff';
+    fogHex = '#b5d2ff';
+    sunHex = '#fff6db';
+    ambientIntensity = 0.85;
+    sunIntensity = 1.4;
+    cycleLabel = `Day ${minecraftDay} (${clockLabel}) · Sunset in ${formatDuration(msUntilNextTransition)}`;
   } else if (phase === 'dawn' || phase === 'dusk') {
     baseSolarEfficiency = 0.45;
     sunElevation = 0.24;
-    skyHex = '#d98a54';
-    fogHex = '#c97e58';
-    sunHex = '#ffbe7d';
+    skyHex = '#d97e4a';
+    fogHex = '#c8734d';
+    sunHex = '#ffb673';
     ambientIntensity = 0.58;
     sunIntensity = 0.96;
-    cycleLabel = `${phase === 'dawn' ? 'Dawn' : 'Dusk'} · ${formatDuration(msUntilNextTransition)}`;
+    cycleLabel = `${phase === 'dawn' ? 'Sunrise' : 'Sunset'} (${clockLabel}) · ${formatDuration(msUntilNextTransition)}`;
   }
 
-  // Apply weather atmosphere tinting and lighting attenuation
   if (weather.kind === 'light_rain') {
     const rainSky = isNight ? '#0e1726' : '#6f849c';
     const rainFog = isNight ? '#152236' : '#859bb3';
@@ -225,6 +313,7 @@ export function getDayNightState(
   return {
     phase,
     isNight,
+    cycleProgress,
     sunElevation,
     baseSolarEfficiency,
     solarEfficiency,
@@ -237,5 +326,10 @@ export function getDayNightState(
     msUntilNextTransition,
     formattedTimeRemaining: formatDuration(msUntilNextTransition),
     cycleLabel,
+    minecraftDay,
+    minecraftTicks,
+    clockLabel,
+    moonPhaseName,
+    isBloodMoon,
   };
 }

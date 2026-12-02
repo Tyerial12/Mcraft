@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Hammer, X } from 'lucide-react';
+import { Hammer, Search, X } from 'lucide-react';
 import { CRAFT_RECIPES, ITEMS } from '../data/catalog';
 import type { CharacterProfile, ResourceItemId } from '../types/game';
 
@@ -17,6 +17,7 @@ export const InventoryDrawerModal: React.FC<InventoryDrawerModalProps> = ({
   onClose,
 }) => {
   const [targetSlot, setTargetSlot] = useState(character.selectedSlot);
+  const [recipeSearch, setRecipeSearch] = useState('');
 
   const ownedItems = (Object.entries(character.inventory) as [ResourceItemId, number][])
     .filter(([, qty]) => qty > 0)
@@ -32,15 +33,19 @@ export const InventoryDrawerModal: React.FC<InventoryDrawerModalProps> = ({
         ore: 6,
         block: 7,
       };
-      const ca = catOrder[ITEMS[a[0]].category] ?? 9;
-      const cb = catOrder[ITEMS[b[0]].category] ?? 9;
+      const ca = catOrder[ITEMS[a[0]]?.category ?? ''] ?? 9;
+      const cb = catOrder[ITEMS[b[0]]?.category ?? ''] ?? 9;
       if (ca !== cb) return ca - cb;
       return b[1] - a[1];
     });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-1.5 sm:p-6 safe-pt safe-pb safe-pl safe-pr">
-      <div className="w-full max-w-3xl max-h-[94dvh] sm:max-h-[92dvh] mc-panel flex flex-col overflow-hidden">
+    <div className="mobile-sheet-backdrop" onClick={onClose}>
+      <div
+        className="mobile-sheet-panel w-full max-w-3xl mc-panel flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mobile-sheet-handle" aria-hidden="true" />
         <div className="flex items-center justify-between gap-2 border-b border-[#323b49] bg-[#171c24] px-3 sm:px-5 py-2.5 sm:py-3 shrink-0">
           <div className="min-w-0">
             <h2 className="font-display text-sm sm:text-lg font-bold text-[#f3f5f8] truncate">
@@ -54,7 +59,7 @@ export const InventoryDrawerModal: React.FC<InventoryDrawerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Backpack"
-            className="min-h-[38px] min-w-[38px] sm:min-h-0 sm:min-w-0 p-1.5 flex items-center justify-center border border-[#323b49] text-[#a3b0c2] hover:text-[#f3f5f8] cursor-pointer shrink-0"
+            className="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] p-1.5 flex items-center justify-center border border-[#323b49] text-[#a3b0c2] hover:text-[#f3f5f8] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -156,12 +161,47 @@ export const InventoryDrawerModal: React.FC<InventoryDrawerModalProps> = ({
 
           {/* Quick Hand Crafting */}
           <div className="md:col-span-5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f3f5f8] mb-2.5">
-              <Hammer className="w-3.5 h-3.5 text-[#38bdf8]" />
-              Quick Hand Crafting
+            <div className="flex items-center justify-between gap-1.5 text-xs font-semibold text-[#f3f5f8] mb-2">
+              <div className="flex items-center gap-1.5">
+                <Hammer className="w-3.5 h-3.5 text-[#38bdf8]" />
+                Quick Hand Crafting
+              </div>
+            </div>
+            <div className="relative mb-2.5">
+              <Search className="w-3.5 h-3.5 text-[#8d9cb0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={recipeSearch}
+                onChange={(e) => setRecipeSearch(e.target.value)}
+                placeholder="Search crafting recipes or ingredients..."
+                aria-label="Search crafting recipes"
+                className="w-full bg-[#12161d] border border-[#323b49] pl-8 pr-7 py-1.5 text-xs text-[#f3f5f8] placeholder:text-[#6b788d] focus:outline-none focus:border-[#38bdf8]"
+              />
+              {recipeSearch && (
+                <button
+                  type="button"
+                  onClick={() => setRecipeSearch('')}
+                  title="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8d9cb0] hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
             <div className="space-y-2">
-              {CRAFT_RECIPES.map((r) => {
+              {CRAFT_RECIPES.filter((r) => {
+                const q = recipeSearch.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  r.name.toLowerCase().includes(q) ||
+                  (ITEMS[r.outputId]?.name || '').toLowerCase().includes(q) ||
+                  r.inputs.some((inp) =>
+                    (ITEMS[inp.itemId]?.name || ITEMS[inp.itemId]?.shortName || inp.itemId)
+                      .toLowerCase()
+                      .includes(q)
+                  )
+                );
+              }).map((r) => {
                 const canCraft = r.inputs.every(
                   (inp) => (character.inventory[inp.itemId] || 0) >= inp.qty
                 );

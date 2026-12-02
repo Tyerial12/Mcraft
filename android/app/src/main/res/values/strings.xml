@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">FTB Ultimate Draconic</string>
+    <string name="title_activity_main">FTB Ultimate Draconic</string>
+    <string name="package_name">com.ftbultimate.draconic</string>
+    <string name="custom_url_scheme">com.ftbultimate.draconic</string>
+</resources>

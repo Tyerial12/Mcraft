@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isNativeAndroidApp } from '../utils/androidBridge';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -10,9 +11,14 @@ export function usePWAInstall() {
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
   const [isAndroid, setIsAndroid] = useState(false);
+  const [isNativeAndroid, setIsNativeAndroid] = useState(false);
 
   useEffect(() => {
+    const nativeAndroid = isNativeAndroidApp();
+    setIsNativeAndroid(nativeAndroid);
+
     const checkStandalone = () =>
+      nativeAndroid ||
       window.matchMedia('(display-mode: standalone)').matches ||
       window.matchMedia('(display-mode: fullscreen)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
@@ -21,7 +27,7 @@ export function usePWAInstall() {
 
     const userAgent = window.navigator.userAgent.toLowerCase();
     setIsIOS(/iphone|ipad|ipod/.test(userAgent));
-    setIsAndroid(/android/.test(userAgent));
+    setIsAndroid(nativeAndroid || /android/.test(userAgent));
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -73,6 +79,7 @@ export function usePWAInstall() {
     isInstalled,
     isIOS,
     isAndroid,
+    isNativeAndroid,
     install,
   };
 }
